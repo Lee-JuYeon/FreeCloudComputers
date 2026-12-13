@@ -63,7 +63,7 @@ def _provider(monkeypatch, calls, rcmap=None):
     return p
 
 
-# ── 불변조건 1: Job 스키마 키 고정(용량 위생 2키 추가 = 14개) ──────────────────
+# ── 불변조건 1: Job 스키마 키 고정(용량 위생 2키 + 대기열 한도 2키 = 16개) ──────
 def test_job_schema_keys_unchanged():
     keys = sorted(Job.__dataclass_fields__)
     assert keys == sorted([
@@ -71,8 +71,10 @@ def test_job_schema_keys_unchanged():
         "needs", "env", "secrets", "max_runtime_s", "providers", "success_glob",
         # HF 용량 위생(E): 정책 + 보존 revision. 둘 다 기본값 있어 기존 job.yaml 호환.
         "checkpoint_hygiene", "checkpoint_keep_revisions",
+        # 대기열 한도(2026-12-14): 한도 초 + 넘었을 때 할 일. 둘 다 기본값 있어 기존 job.yaml 호환.
+        "max_queue_s", "queue_limit_action",
     ])
-    assert len(keys) == 14
+    assert len(keys) == 16
 
 
 # ── 불변조건 3: workdir 없을 때 커널 스크립트 바이트 동일 ───────────────────

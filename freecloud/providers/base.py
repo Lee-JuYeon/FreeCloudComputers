@@ -129,7 +129,9 @@ class Provider(ABC):
         """subprocess 실행 → (returncode, combined_log). 타임아웃/미설치 안전 처리."""
         import os
         try:
+            # encoding 고정: 기본값(윈도우 cp949)이면 자식의 UTF-8 출력을 읽다 리더 스레드가 죽는다.
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                               encoding="utf-8", errors="replace",
                                env={**os.environ, **(env or {})}, cwd=cwd)
             return p.returncode, (p.stdout or "") + (p.stderr or "")
         except FileNotFoundError:

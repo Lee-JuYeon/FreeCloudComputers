@@ -13,8 +13,15 @@ import datetime as dt
 import json
 import os
 import stat
+import sys
 
+import pytest
+
+from conftest import set_home
 from freecloud.providers import kaggle as K
+
+# 윈도우에는 POSIX 권한 비트가 없다(os.chmod 는 읽기전용 플래그만 바꾼다) → 0600 검사는 건너뛴다.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX 권한 비트(0600)는 윈도우에 없다")
 
 
 def _creds(tmp_path, monkeypatch, *, exp_delta_s: int, token="old-tok",
@@ -27,7 +34,7 @@ def _creds(tmp_path, monkeypatch, *, exp_delta_s: int, token="old-tok",
             "scopes": ["kaggle"]}
     body.update(extra)
     (d / "credentials.json").write_text(json.dumps(body), encoding="utf-8")
-    monkeypatch.setenv("HOME", str(tmp_path))
+    set_home(monkeypatch, tmp_path)
     return str(d / "credentials.json")
 
 
@@ -69,6 +76,7 @@ def test_token_expiring_within_5min_is_refreshed(tmp_path, monkeypatch):
     assert K.oauth_access_token() == "fresh"
 
 
+@posix_only
 def test_refreshed_credentials_file_is_0600(tmp_path, monkeypatch):
     fp = _creds(tmp_path, monkeypatch, exp_delta_s=-10)
     os.chmod(fp, 0o644)
@@ -136,15 +144,18 @@ def test_unparsable_expiration_keeps_legacy_behavior(tmp_path, monkeypatch):
 
 
 def test_no_credentials_file_returns_empty(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    set_home(monkeypatch, tmp_path)
     assert K.oauth_access_token() == ""
 
 
 # ── 간접층 계약: SDK 를 부르는 것은 _refresh_via_sdk 하나뿐 ────────────────
 def test_refresh_indirection_uses_sdk_not_hardcoded_url():
     import inspect
+    import re
     src = inspect.getsource(K._refresh_via_sdk)
-    body = src.replace(K._refresh_via_sdk.__doc__ or "", "")   # 독스트링 제외(설명은 자유)
+    # 독스트링 제외(설명은 자유). __doc__ 을 빼는 방식은 3.13 에서 깨진다 — 컴파일 때 들여쓰기를
+    # 지워 원문과 글자가 달라진다. 그래서 소스에서 첫 삼중따옴표 블록을 직접 뺀다.
+    body = re.sub(r'""".*?"""', "", src, count=1, flags=re.S)
     assert "kagglesdk" in body
     assert "http://" not in body and "https://" not in body    # 엔드포인트 하드코딩 금지
     # 갱신 경로가 credentials.json 을 SDK 의 save() 로 덮어쓰지 않는다(username 보존)

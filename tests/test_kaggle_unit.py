@@ -1,3 +1,4 @@
+from conftest import set_home
 from freecloud.providers.kaggle import KaggleProvider, _build_kernel_script
 
 
@@ -89,7 +90,7 @@ def _write_creds(tmp_path, monkeypatch, token="tok-abc", exp=None):
     (d / "credentials.json").write_text(_j.dumps(
         {"refresh_token": "r", "access_token": token,
          "access_token_expiration": exp, "username": "someone", "scopes": []}))
-    monkeypatch.setenv("HOME", str(tmp_path))
+    set_home(monkeypatch, tmp_path)
     return d
 
 

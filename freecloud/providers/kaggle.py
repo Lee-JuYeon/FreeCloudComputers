@@ -659,6 +659,9 @@ class KaggleProvider(Provider):
         blind = 0                       # 연속 상태조회 실패 횟수(#1)
         last_word = ""                  # 마지막으로 **읽힌** 상태어(상한 도달 시 생사 판정 기준)
         wd = _NoProgressWatchdog(job.checkpoint_repo, start)   # 무진행 워치독(A)
+        last_poll = start
+        queued_s = 0.0                  # queued 로 읽힌 구간의 누적(대기열 한도 판정 기준)
+        queue_warned = False            # queue_limit_action=wait 일 때 한 번만 알린다
         while time.time() < deadline:
             time.sleep(60)
             rc, st = self._sh(["kaggle", "kernels", "status", kid], 60, _UTF8)
@@ -669,6 +672,28 @@ class KaggleProvider(Provider):
                 last_word = word
             else:
                 blind += 1
+            # ── 대기열 한도(job.max_queue_s) ─────────────────────────────────────
+            # queued 로 **읽힌** 폴 구간만 센다(못 읽은 폴은 세지 않는다 — 모름을 대기로 단정 금지).
+            # 대기열에서 보낸 시간은 실행 상한에서 빼지 않는다: deadline 을 그만큼 뒤로 민다.
+            if word == "queued":
+                queued_s += now - last_poll
+                deadline += now - last_poll
+                limit = int(getattr(job, "max_queue_s", 0) or 0)
+                if limit > 0 and queued_s >= limit:
+                    if getattr(job, "queue_limit_action", "failover") == "failover":
+                        stopped, swhy = self.stop_kernel(kid)
+                        print(f"[{self.name}] 대기열 한도 {limit}s 초과 — 커널 중지 "
+                              f"{'완료' if stopped else '실패'}: {swhy}", flush=True)
+                        return RunResult(
+                            False, "quota",
+                            f"QUEUE_LIMIT: 대기열에서 {int(queued_s) // 60}분 대기(한도 {limit // 60}분) "
+                            f"— 커널 중지 {'완료' if stopped else '실패'}(kernel={kid}).",
+                            (st or "")[-400:], "QUEUE_LIMIT", pushed=True, remote_alive=not stopped)
+                    if not queue_warned:
+                        queue_warned = True
+                        print(f"[{self.name}] 대기열 한도 {limit}s 초과 — queue_limit_action=wait 라 "
+                              f"계속 기다린다(kernel={kid}).", flush=True)
+            last_poll = now
             if word == "running":
                 wd.note_running(now)
             if now - last_hb >= HEARTBEAT_S:

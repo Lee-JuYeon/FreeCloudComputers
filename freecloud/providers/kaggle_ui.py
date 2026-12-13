@@ -63,8 +63,9 @@ QUOTA_LIMIT_H = 30.0
 #:    보이나, (a) Google 쿠키 동의 오버레이(div.sc-gtcBCx "Kaggle uses cookies from Google…")가
 #:    pointer 이벤트를 가로채 View Active Events 클릭을 막고(닫기 버튼 미발견),
 #:    (b) 패널이 포털 렌더라 headless 에서 열리지 않아 **내부 Stop 셀렉터를 실측 확정 못 함**.
-#:    → 아래는 '레이블된 Stop 버튼' 전제의 best-effort(인터랙티브 세션엔 유효). 커밋 배치 런의
-#:       확정 경로는 headful + 쿠키수락 세션에서 View Active Events 패널을 열어 재확인 필요.
+#:    → 2026-12-14 해결: 쿠키 띠의 'OK, Got it.' 을 먼저 누르면 headless 에서도 패널이 열린다.
+#:       배치 런 취소는 _stop_via_active_events 가 한다(패널 안 StopIcon 버튼, 실측 확정).
+#:       아래 이름들은 그 패널에 취소할 런이 없을 때 쓰는 예전 경로(인터랙티브 세션의 레이블된 Stop 버튼).
 #:    못 찾으면 안전하게 (False, 사유) — 거짓 성공·무한 탐색 금지.
 _STOP_BUTTON_NAMES = (
     "Stop Session",
@@ -349,6 +350,9 @@ class KaggleUIProvider(KaggleProvider):
                                      error_class="QUOTA_COOLDOWN", pushed=True)
                 # push 는 이미 (이전 가속기로) 세션을 띄웠다 → 커밋 실패면 그 세션을 멈춘다
                 #  (쿼터 낭비 방지). 못 멈추면 remote_alive=True 로 오케스트레이터가 멈춘다.
+                # 실패 사유는 stop 을 시도하기 **전에** 찍는다 — stop 이 오래 걸리거나 죽어도
+                # 왜 실패했는지는 로그에 남는다(2026-12-13: 사유가 로그에 없어 원인을 못 찾았다).
+                print(f"[kaggle-ui] UI 커밋 실패: {why2}", flush=True)
                 stopped, swhy = self.stop_kernel(self.kernel_id(job))
                 print(f"[kaggle-ui] UI 커밋 실패 — push 된 세션 중지 "
                       f"{'완료' if stopped else '실패'}: {swhy}", flush=True)
@@ -731,16 +735,79 @@ def _confirm_stopped(page, clicked_name: str) -> tuple[bool, str]:
     return False, "Stop 클릭 후에도 중지/유휴 신호를 못 읽음"
 
 
-def _stop_on_page(page) -> tuple[bool, str]:
+def _dismiss_cookie_banner(page) -> None:
+    """Google 쿠키 동의 띠("Kaggle uses cookies from Google… OK, Got it.")를 닫는다.
+    안 닫으면 띠가 포인터 이벤트를 가로채 'View Active Events' 클릭이 타임아웃 난다(실측). 없으면 조용히 통과."""
+    try:
+        page.get_by_text("OK, Got it.", exact=True).first.click(timeout=3000)
+        page.wait_for_timeout(500)
+    except Exception:
+        pass
+
+
+def _stop_via_active_events(page, slug: str = "") -> "tuple[bool | None, str]":
+    """'View Active Events' 패널에서 이 커널의 런을 취소 → (ok, detail). 해당 없음이면 (None, 사유).
+
+    `kaggle kernels push` 가 띄우는 것은 '커밋된 배치 런'(Version #N)이라 에디터의 Stop Session
+    버튼이 아니라 이 패널에 뜬다. queued·running 둘 다 여기서 취소한다.
+    실측 DOM(2026-12-14 라이브, headless):
+      · 패널 토글 = button[aria-controls="active-events-panel"] ("View Active Events")
+      · 패널      = #active-events-panel, 런마다 li[aria-label="Status for <제목>: Queued|Running|…"]
+      · 취소      = 그 li 안의 div[role=button] 중 svg[data-testid="StopIcon"] 을 품은 것(확인창 없음)
+      · 취소되면 li 의 StopIcon 이 사라지고 글자가 'Cancelled' 로, API status 는 cancel_acknowledged.
+    패널은 계정 전체의 런을 보여주므로 slug 로 거른다(제목 = slug, kaggle._write_kernel_dir).
+    패널을 못 열거나 취소할 런이 없으면 None — 호출부가 예전 경로(레이블된 Stop 버튼)로 넘어간다.
+    """
+    try:
+        _dismiss_cookie_banner(page)
+        page.locator('[aria-controls="active-events-panel"]').first.click(timeout=8000)
+        page.wait_for_timeout(2500)
+        stop_icon = page.locator('[data-testid="StopIcon"]')
+        row = f'li[aria-label^="Status for {slug}:"]' if slug else "li"
+        items = page.locator("#active-events-panel").locator(row).filter(has=stop_icon)
+        total = items.count()
+    except Exception as e:
+        return None, f"Active Events 패널 못 엶({type(e).__name__})"
+    if total == 0:
+        return None, "Active Events 패널에 취소할 런 없음"
+    # 취소된 줄은 StopIcon 을 잃어 items 에서 빠진다 → 늘 첫 줄을 누른다. total 번을 넘기지 않는다.
+    for _ in range(total):
+        try:
+            items.first.locator('[role="button"]').filter(has=stop_icon).first.click(timeout=8000)
+        except Exception as e:
+            return False, f"Active Events 취소 버튼 클릭 실패({type(e).__name__})"
+        left = total
+        for _ in range(10):                       # 취소 반영 대기(최대 약 15초)
+            page.wait_for_timeout(1500)
+            try:
+                left = items.count()
+            except Exception:
+                continue
+            if left < total:
+                break
+        if left >= total:
+            return False, "Active Events 취소 버튼을 눌렀지만 런이 그대로임"
+        total = left
+        if total == 0:
+            break
+    return True, "stopped (Active Events 패널에서 런 취소)"
+
+
+def _stop_on_page(page, slug: str = "") -> tuple[bool, str]:
     """에디터가 렌더된 page 에서 실행 중 세션의 Stop 컨트롤을 눌러 중지 → (ok, detail).
 
-    흐름:
+    먼저 Active Events 패널(push 가 띄운 배치 런 — queued 포함)을 본다(_stop_via_active_events).
+    거기 취소할 런이 없으면 아래 예전 흐름(인터랙티브 세션의 레이블된 Stop 버튼)으로 간다:
       · (있으면) 세션 패널을 펼친다 — Stop 컨트롤이 접힌 패널 안에 있을 수 있다.
       · _STOP_BUTTON_NAMES 를 순서대로 찾아, 존재하는 첫 버튼을 클릭.
       · 확인 다이얼로그가 뜨면 승인(best-effort).
       · _confirm_stopped 로 실제 중지됐는지 검증.
     Stop 컨트롤을 하나도 못 찾으면 (False, 사유) — 안전 degrade(무한 탐색·거짓 성공 금지).
     """
+    ok, detail = _stop_via_active_events(page, slug)
+    if ok is not None:
+        return ok, detail
+
     # 세션 옵션 패널이 접혀 있으면 펼친다(이미 펼쳐졌거나 버튼이 없으면 무시).
     try:
         page.get_by_role("button", name="Expand Session options").click(timeout=5000)
@@ -775,7 +842,7 @@ def _stop_on_page(page) -> tuple[bool, str]:
         return _confirm_stopped(page, name)
 
     return False, ("Stop 컨트롤 못 찾음(실행 중이 아니거나 UI 변경) — 시도: "
-                   + ", ".join(tried))
+                   + ", ".join(tried) + f" / {detail}")
 
 
 def stop_running_session(user: str, slug: str,
@@ -815,7 +882,7 @@ def stop_running_session(user: str, slug: str,
             if why:
                 return False, f"LOGIN_REQUIRED: {why} → fcc kaggle-login 후 재실행"
             page.wait_for_selector("text=Save Version", timeout=60000)
-            return _stop_on_page(page)
+            return _stop_on_page(page, slug)
         except PWTimeout as e:
             # page 는 try 안에서 대입 → launch/new_context 단계 타임아웃이면 미정의. None 가드(설계 검증 메모).
             why = _login_required(page, ctx) if page is not None else None
