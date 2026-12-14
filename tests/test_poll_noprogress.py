@@ -125,7 +125,8 @@ def test_queued_time_does_not_count(monkeypatch):
     old_commit = lambda repo: ("old", 1_000_000.0 - 86400)   # 하루 전(이번 run 아님)
     p, _, stops = _prov(monkeypatch, old_commit, status_fn=status_fn)
     # running 시작(≈1_003_060) 뒤 15분만 돌고 종료 → grace(45분) 안쪽 → 미발동.
-    res = p._poll_and_fetch(_job(max_runtime_s=4000), work="/u")
+    # (대기열에서 보낸 50분은 실행 상한에서 빠지지 않는다 → 실행 상한을 15분으로 직접 준다.)
+    res = p._poll_and_fetch(_job(max_runtime_s=900), work="/u")
     assert res.error_class != "STALLED" and stops == []
 
 

@@ -17,12 +17,13 @@
 from __future__ import annotations
 
 import time
+import traceback
 from dataclasses import asdict
 
 from . import registry, state
 from .errors import RETRY, FAILOVER, ABORT, DETACH, classify
 from .job import Job
-from .providers.base import Provider
+from .providers.base import Provider, RunResult
 
 
 #: 적합 provider 가 전부 쿨다운일 때 한 번에 기다리는 최대 시간(초).
@@ -195,13 +196,33 @@ def run(job: Job, once: bool = False, max_rounds: int = 3) -> dict:
                 attempts=attempts)
 
 
-def _run_with_retry(prov: Provider, job: Job) -> "":
+def _run_with_retry(prov: Provider, job: Job) -> RunResult:
     """RETRY 분류면 같은 provider로 1회 더. detached 는 재시도하지 않는다(살아 있는 런)."""
-    res = prov.run(job)
+    res = _safe_run(prov, job)
     if res.ok or res.status == "detached" or res.remote_alive:
         return res
     d = classify(res.error_class + " " + res.reason + " " + res.log_tail)
     if d.action == RETRY:
         print(f"  · {prov.name} 일시적 오류 → 1회 재시도", flush=True)
-        res = prov.run(job)
+        res = _safe_run(prov, job)
     return res
+
+
+def _safe_run(prov: Provider, job: Job) -> RunResult:
+    """prov.run 을 부르되 예외를 PROVIDER_CRASH 결과로 바꾼다 — 오케스트레이터는 죽지 않는다.
+
+    왜: 예외가 그대로 올라가면 프로세스가 결과(result-json) 없이 끝난다. push 뒤에 터진
+    예외라면 커널은 원격에서 계속 도는데 부른 쪽은 '결과 없음'만 본다(2026-12-13 실측 —
+    print 한 줄의 cp949 인코딩 오류). push 前/後 를 여기서는 알 수 없으므로 살아 있다고 보고
+    remote_alive=True 로 돌려준다 → 쿨다운·재시도·페일오버 없이 멈춘다(이중 세션 방지).
+    """
+    try:
+        return prov.run(job)
+    except Exception as e:
+        tb = traceback.format_exc()
+        print(f"[orch] {prov.name} run 예외({type(e).__name__}: {e})\n{tb}", flush=True)
+        return RunResult(
+            False, "error",
+            f"PROVIDER_CRASH: [{prov.name}] run 중 예외({type(e).__name__}: {e}) — push 前/後 를 "
+            f"알 수 없어 원격 세션이 살아 있을 수 있다. `fcc logs {job.name}` 로 확인.",
+            tb[-1200:], "PROVIDER_CRASH", remote_alive=True)

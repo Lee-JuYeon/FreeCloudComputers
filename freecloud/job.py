@@ -14,6 +14,10 @@ from typing import Any
 import yaml
 
 
+#: queue_limit_action 으로 쓸 수 있는 값.
+QUEUE_LIMIT_ACTIONS = ("failover", "wait")
+
+
 @dataclass
 class Job:
     name: str
@@ -30,6 +34,12 @@ class Job:
     env: dict[str, str] = field(default_factory=dict)   # 원격에 주입할 비밀 아닌 env
     secrets: list[str] = field(default_factory=list)    # 원격에 주입할 시크릿 이름(값은 저장소/env에서)
     max_runtime_s: int = 5400             # 단일 노드 최대 실행(무료 세션 한도 안쪽)
+    # 대기열 한도: 커널이 queued 로만 이만큼 머물면 queue_limit_action 을 한다. 0 = 한도 없음.
+    #   대기열에서 보낸 시간은 max_runtime_s 에서 빼지 않는다(실행 시계는 대기열을 벗어나야 간다).
+    #   failover(기본) — 커널을 멈추고 QUEUE_LIMIT 으로 다음 provider 로 넘어간다.
+    #   wait           — 한 번 알리기만 하고 계속 기다린다.
+    max_queue_s: int = 21600
+    queue_limit_action: str = "failover"
     providers: list[str] = field(default_factory=list)  # 시도 순서. 비면 registry 기본순.
     success_glob: str = ""                # 성공 판정용 산출물 패턴(mtime 갱신 = 성공)
     # 체크포인트 저장소 용량 위생 정책(프리플라이트에서 적용):
@@ -48,6 +58,11 @@ class Job:
         if unknown:
             raise ValueError(f"job.yaml 알 수 없는 키: {sorted(unknown)}")
         job = Job(**d)
+        if job.queue_limit_action not in QUEUE_LIMIT_ACTIONS:
+            raise ValueError(f"job.yaml queue_limit_action 은 {list(QUEUE_LIMIT_ACTIONS)} 중 하나: "
+                             f"{job.queue_limit_action!r}")
+        if isinstance(job.max_queue_s, bool) or not isinstance(job.max_queue_s, int) or job.max_queue_s < 0:
+            raise ValueError(f"job.yaml max_queue_s 는 0 이상의 정수(초): {job.max_queue_s!r}")
         if job.workdir:        # 빈 문자열을 abspath 하면 cwd 가 되어 '명시함'으로 둔갑한다
             job.workdir = os.path.abspath(os.path.expanduser(job.workdir))
         return job

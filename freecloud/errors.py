@@ -67,6 +67,18 @@ _PLAYBOOK: list[tuple[str, str, str, str, int]] = [
     (r"\bcancelled\b",
      "CANCELLED", ABORT, "커널이 취소됨(cancel_acknowledged). 재실행하려면 원인 확인 후 "
      "`fcc logs <job>`.", 0),
+    # provider.run 이 예외로 죽었다(2026-12-13 실측: 윈도우 cp949 출력 오류가 push **뒤**에 터져
+    # 커널은 도는데 감시만 사라졌다). push 前/後 를 알 수 없으니 원격이 살아 있다고 보고
+    # 멈춘다 → ABORT + remote_alive(오케스트레이터가 세팅). 다른 provider 를 띄우지 않는다.
+    (r"provider_crash",
+     "PROVIDER_CRASH", ABORT, "provider 실행 중 예외 — 원격 커널이 이미 떠 있을 수 있다. "
+     "다른 provider 를 띄우지 말고 확인하라: `fcc logs <job>`. 멈추려면 "
+     "`fcc kaggle-stop <user/slug>`.", 0),
+    # 대기열 한도(job.max_queue_s): queued 로만 오래 머문 커널을 멈추고 다음 provider 로.
+    # stop 에 실패하면 remote_alive=True 로 오케스트레이터가 먼저 멈춘다(이중 세션 방지).
+    (r"queue_limit",
+     "QUEUE_LIMIT", FAILOVER, "대기열 한도(max_queue_s) 초과 — 커널을 멈추고 다음 provider 로 "
+     "넘어간다.", 1800),
     # UI 자동화 실패(preflight/commit): 브라우저 DOM 변경 등 — 다른 provider 로 넘어간다.
     # (예전엔 reason 의 'timeout' 이 TRANSIENT 로 새 같은 provider 를 재시도했다, 설계 §C1.)
     (r"ui_automation",

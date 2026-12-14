@@ -111,7 +111,8 @@ def test_success_saves_0600_and_prints_expiry(monkeypatch, tmp_path, capsys):
     _install_login(monkeypatch, ctx)
     UI.save_login_state(timeout_s=30)
     assert state.exists()
-    assert (state.stat().st_mode & 0o777) == 0o600        # 0600 권한
+    if sys.platform != "win32":                           # 윈도우에는 POSIX 권한 비트가 없다
+        assert (state.stat().st_mode & 0o777) == 0o600    # 0600 권한
     out = capsys.readouterr().out
     assert "[OK]" in out and UI._fmt_day(exp) in out       # 만료일 출력
 

@@ -57,7 +57,21 @@ def _cmd_run(args) -> int:
     if not args.no_interactive:
         from . import auth
         auth.ensure_for_job(job, order, interactive=True)  # cloudflare 스타일 온디맨드 로그인
-    result = orchestrator.run(job, once=args.once, max_rounds=args.rounds)
+    try:
+        result = orchestrator.run(job, once=args.once, max_rounds=args.rounds)
+    except Exception as e:
+        # 오케스트레이터가 예외로 죽어도 결과 파일은 반드시 남긴다 — 없으면 부른 쪽은
+        # "결과 없음"만 보고, 원격에서 도는 커널을 실패로 단정한다(2026-12-13 실측).
+        # 어디서 터졌는지 모르므로 원격이 살아 있을 수 있다고 알린다(remote_alive).
+        import traceback
+        tb = traceback.format_exc()
+        print(f"[orch] 예외로 중단({type(e).__name__}: {e})\n{tb}", flush=True)
+        reason = (f"PROVIDER_CRASH: 오케스트레이터 예외({type(e).__name__}: {e}) — 원격 세션이 "
+                  f"살아 있을 수 있다. `fcc logs {args.job}` 로 확인.")
+        result = dict(ok=False, provider=None, remote_alive=True, reason=reason,
+                      attempts=[dict(provider="(orchestrator)", ok=False, status="error",
+                                     reason=reason, log_tail=tb[-1200:],
+                                     error_class="PROVIDER_CRASH", remote_alive=True)])
     # 소비자(예: Laibrio run_fcc)가 stdout 을 흘려보내도 결과를 읽을 수 있게 파일로도 쓴다 —
     # detached/timeout(커널이 떴다는 증거) 과 LOGIN_REQUIRED/AUTH(커널이 못 떴다)를 구분해
     # 헛대기(wait-final 13h)를 막는다(설계 §5).
@@ -266,7 +280,25 @@ def _cmd_auth(args) -> int:
     return 0
 
 
+def _force_utf8_io() -> None:
+    """출력을 UTF-8 로 고정한다(윈도우 cp949 회피).
+
+    왜: 출력이 파일/파이프로 갈 때 윈도우 파이썬은 cp949 로 쓴다 → '—' 같은 글자 하나에
+    print 가 UnicodeEncodeError 로 죽고, 커널은 Kaggle 에서 도는데 감시(run)만 사라진다
+    (2026-12-13 실측: kaggle_ui 의 'UI 커밋 실패 —' 줄). 자식 프로세스도 같은 규칙을 쓰게
+    환경변수로 넘긴다(_sh 가 그 출력을 UTF-8 로 읽는다).
+    """
+    os.environ.setdefault("PYTHONUTF8", "1")
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass  # reconfigure 가 없는 스트림(교체된 stdout 등)은 그대로 둔다.
+
+
 def main(argv=None) -> int:
+    _force_utf8_io()
     # 구버전(cwd 상대)에 남은 로그인·시크릿·쿨다운을 사용자 전역으로 1회 승격.
     # 안 하면 예전 디렉토리에서 만든 로그인이 고아가 된다. 옮길 게 없으면 조용히 지나간다.
     try:

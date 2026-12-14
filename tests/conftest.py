@@ -17,6 +17,24 @@ def pytest_configure(config):
         "markers", "allow_hf_storage: hf_storage._api 기본 차단을 건너뛴다(가짜 HfApi 를 직접 심는다)")
 
 
+def set_home(monkeypatch, path) -> None:
+    """테스트의 '홈'을 path 로 바꾼다 — `~` 가 가리키는 곳을 운영체제와 무관하게 옮긴다.
+
+    왜: 윈도우의 os.path.expanduser 는 HOME 을 보지 않고 USERPROFILE 을 본다. HOME 만 바꾸던
+    테스트는 윈도우에서 **진짜** ~/.kaggle/credentials.json 을 읽고(만료돼 있으면 가짜 토큰으로
+    덮어쓰기까지) 했다(2026-12-14 실측: 실패 메시지에 실제 access token 이 찍혔다).
+    """
+    monkeypatch.setenv("HOME", str(path))
+    monkeypatch.setenv("USERPROFILE", str(path))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_home(monkeypatch, tmp_path_factory):
+    """모든 테스트의 홈을 빈 임시 폴더로 — 진짜 홈의 로그인 파일을 읽거나 쓰지 못하게 한다.
+    홈에 파일이 필요한 테스트는 set_home 으로 자기 tmp_path 를 다시 지정한다."""
+    set_home(monkeypatch, tmp_path_factory.mktemp("home"))
+
+
 @pytest.fixture(autouse=True)
 def _isolate_kaggle_session(request, monkeypatch, tmp_path):
     """kaggle 로그인 세션을 테스트별로 격리하고 실수로 **진짜 브라우저가 뜨는 것**을 막는다.

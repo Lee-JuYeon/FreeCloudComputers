@@ -99,6 +99,17 @@ providers: [lightning, kaggle, colab, modal]
     결과는 `checkpoint_repo` 에서 받습니다. (종료코드는 완료가 아니므로 1.)
   - 없으면 → 예전처럼 `TIMEOUT`. 받을 곳이 없는 런이라 커널 중지를 시도하지만, kaggle CLI
     2.2.x 에는 중지 명령이 없어 로그로만 알립니다 — Kaggle 웹에서 수동 Stop 하세요.
+- **대기열 한도(`max_queue_s`, Kaggle/kaggle-ui):** 커널이 `queued` 로만 `max_queue_s`
+  (기본 21600초 = 6시간, `0` 이면 한도 없음) 머물면 `queue_limit_action` 을 합니다.
+  - `failover`(기본) → 커널을 멈추고 **`QUEUE_LIMIT`** 으로 다음 provider 로 넘어갑니다(쿨다운 30분).
+    멈추지 못했으면 `remote_alive` 로 그 자리에서 끝냅니다(이중 세션 방지).
+  - `wait` → 한 번 알리기만 하고 계속 기다립니다.
+  - 대기열에서 보낸 시간은 `max_runtime_s` 에서 빼지 않습니다 — 실행 시계는 대기열을 벗어나야 갑니다.
+- **감시가 죽어도 결과는 남습니다:** provider 가 예외로 죽으면 **`PROVIDER_CRASH`**(`remote_alive`)
+  결과로 바꿔 즉시 끝내고, `--result-json` 은 오케스트레이터가 죽어도 씁니다. push 뒤에 터졌다면
+  커널은 원격에서 계속 돌고 있으니 `fcc logs <job>` 로 확인하세요(멈추려면 `fcc kaggle-stop`).
+- **출력은 항상 UTF-8:** 윈도우에서 출력을 파일/파이프로 돌려도 cp949 로 쓰지 않습니다
+  (`—` 한 글자에 `print` 가 죽어 감시가 사라지던 문제, 2026-12-13).
 - **heartbeat:** 폴링 중 10분(`providers.kaggle.HEARTBEAT_S`)마다
   `[kaggle-ui] ♥ 30분 경과 · kernel=… · status=running · ckpt=checkpoint step=200` 한 줄을
   찍습니다(`ckpt=` 는 `checkpoint_repo` 의 최신 HF 커밋 제목, 조회 실패는 무시).
