@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from freecloud import hf_storage, auth, orchestrator, registry, state, checkpoint, errors, cli
 from freecloud.job import Job
-from tests.test_hf_storage import FakeApi, _Blob, _Refs, _Ref, _wire_api, _storage_full_exc, Fake, _wire_prov, _squash_args
+from test_hf_storage import FakeApi, _Blob, _Refs, _Ref, _wire_api, _storage_full_exc, Fake, _wire_prov, _squash_args
 
 OLD = datetime.now(timezone.utc) - timedelta(days=5)
 
